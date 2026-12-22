@@ -32,6 +32,9 @@ def validate_prod_runtime() -> None:
         raise RuntimeError("生产环境禁止开启调试身份头、旧直写工具或客户端密钥覆盖")
     if not settings.MTLS_PROXY_TOKEN or not _allowed_mtls_subjects():
         raise RuntimeError("生产环境缺少代理 mTLS 校验凭据 (MTLS_PROXY_TOKEN / MTLS_ALLOWED_CLIENT_SUBJECTS)")
+    llm_url = (settings.LLM_BASE_URL or "").strip().lower()
+    if not llm_url.startswith("https://"):
+        raise RuntimeError("生产环境 LLM_BASE_URL 必须使用 https://")
 
 
 @asynccontextmanager
@@ -44,9 +47,10 @@ app = FastAPI(title="eBPM Agent Memory Harness", version="2.0.0-m1", lifespan=_l
 
 
 def _verify_internal_secret(x_internal_secret: str | None) -> None:
-    if settings.INTERNAL_SHARED_SECRET:
-        if not x_internal_secret or not hmac.compare_digest(x_internal_secret, settings.INTERNAL_SHARED_SECRET):
-            raise HTTPException(status_code=403, detail="内部服务共享密钥校验失败")
+    if not settings.INTERNAL_SHARED_SECRET:
+        raise HTTPException(status_code=503, detail="未配置 INTERNAL_SHARED_SECRET，拒绝非生产内部服务调用")
+    if not x_internal_secret or not hmac.compare_digest(x_internal_secret, settings.INTERNAL_SHARED_SECRET):
+        raise HTTPException(status_code=403, detail="内部服务共享密钥校验失败")
 
 
 def _verify_v2_internal_auth(request: Request, x_internal_secret: str | None) -> None:
@@ -69,6 +73,8 @@ def _verify_v2_internal_auth(request: Request, x_internal_secret: str | None) ->
 
 @app.get("/health")
 def health():
+    if settings.APP_MODE == "prod":
+        return {"status": "UP"}
     return {
         "status": "UP",
         "service": "python-agent-service",

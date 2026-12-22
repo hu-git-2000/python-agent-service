@@ -91,8 +91,9 @@ class M2V2SummariesTests(unittest.TestCase):
 
         client = TestClient(main_module.app)
         with patch.object(main_module.settings, "APP_MODE", "demo"), \
+             patch.object(main_module.settings, "INTERNAL_SHARED_SECRET", "test-internal-secret"), \
              patch.object(main_module, "v2_summarizer", summarizer):
-            headers = {"X-Internal-Secret": main_module.settings.INTERNAL_SHARED_SECRET} if main_module.settings.INTERNAL_SHARED_SECRET else {}
+            headers = {"X-Internal-Secret": "test-internal-secret"}
             r = client.post("/internal/v2/summaries", json=self._base_req(
                 messages=[{"seq": 1, "role": "user", "content": "超长内容" * 1500}],
                 excludedSeqs=[2],

@@ -1,6 +1,7 @@
 import copy
 import datetime
 import json
+import os
 import pathlib
 import re
 import unittest
@@ -9,7 +10,24 @@ from typing import Any
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-PLAN_DIR = ROOT / "V2升级方案"
+
+
+def _resolve_plan_dir() -> pathlib.Path:
+    candidates = []
+    env_dir = os.environ.get("V2_PLAN_DIR")
+    if env_dir:
+        candidates.append(pathlib.Path(env_dir))
+    candidates.extend([
+        ROOT / "V2升级方案",
+        pathlib.Path(r"D:\jiyixitong\v1-memory-system\V2升级方案"),
+    ])
+    for candidate in candidates:
+        if (candidate / "openapi-v2.json").is_file():
+            return candidate
+    return ROOT / "V2升级方案"
+
+
+PLAN_DIR = _resolve_plan_dir()
 OPENAPI_PATH = PLAN_DIR / "openapi-v2.json"
 
 

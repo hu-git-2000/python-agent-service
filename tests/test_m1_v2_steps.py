@@ -71,9 +71,13 @@ class M1V2StepsTests(unittest.TestCase):
 
         client = TestClient(app)
         with patch.object(settings, "APP_MODE", "demo"), \
-             patch.object(settings, "INTERNAL_SHARED_SECRET", ""), \
+             patch.object(settings, "INTERNAL_SHARED_SECRET", "test-internal-secret"), \
              patch.object(v2_planner, "llm_caller", side_effect=fake_caller):
-            resp = client.post("/internal/v2/steps", json=self._base_request())
+            resp = client.post(
+                "/internal/v2/steps",
+                json=self._base_request(),
+                headers={"X-Internal-Secret": "test-internal-secret"},
+            )
 
         self.assertEqual(resp.status_code, 200, resp.text)
         body = resp.json()
@@ -139,8 +143,13 @@ class M1V2StepsTests(unittest.TestCase):
             mode="PRIVATE",
             pending={"missing": "SCOPE", "question": "查哪批？"},
         )
-        with patch.object(settings, "APP_MODE", "demo"), patch.object(settings, "INTERNAL_SHARED_SECRET", ""):
-            resp = client.post("/internal/v2/steps", json=bad_private)
+        with patch.object(settings, "APP_MODE", "demo"), \
+             patch.object(settings, "INTERNAL_SHARED_SECRET", "test-internal-secret"):
+            resp = client.post(
+                "/internal/v2/steps",
+                json=bad_private,
+                headers={"X-Internal-Secret": "test-internal-secret"},
+            )
         self.assertEqual(resp.status_code, 422)
 
     def test_invalid_cross_field_alias_ref_from_llm_is_rejected(self):
@@ -158,9 +167,13 @@ class M1V2StepsTests(unittest.TestCase):
         }
         client = TestClient(app)
         with patch.object(settings, "APP_MODE", "demo"), \
-             patch.object(settings, "INTERNAL_SHARED_SECRET", ""), \
+             patch.object(settings, "INTERNAL_SHARED_SECRET", "test-internal-secret"), \
              patch.object(v2_planner, "llm_caller", return_value=(json.dumps(bad_action), 100)):
-            resp = client.post("/internal/v2/steps", json=self._base_request())
+            resp = client.post(
+                "/internal/v2/steps",
+                json=self._base_request(),
+                headers={"X-Internal-Secret": "test-internal-secret"},
+            )
         self.assertEqual(resp.status_code, 422)
         self.assertEqual(resp.json()["detail"]["code"], "INVALID_DECISION")
 
@@ -214,6 +227,7 @@ class M1V2StepsTests(unittest.TestCase):
 
         with patch.object(settings, "APP_MODE", "prod"), \
              patch.object(settings, "AUTH_MODE", "mtls"), \
+             patch.object(settings, "LLM_BASE_URL", "https://llm.internal.local/v1"), \
              patch.object(settings, "MTLS_PROXY_TOKEN", "proxy-token-xyz"), \
              patch.object(settings, "MTLS_ALLOWED_CLIENT_SUBJECTS", "CN=java-platform-service"), \
              patch.object(v2_planner, "llm_caller", return_value=('{"action":"NOTICE","reason":"SOCIAL"}', 60)):
@@ -253,6 +267,50 @@ class M1V2StepsTests(unittest.TestCase):
                 },
             )
             self.assertEqual(resp.status_code, 410)
+
+    def test_non_prod_internal_auth_fails_closed_and_prod_https_and_health_hardened(self):
+        client = TestClient(app)
+        with patch.object(settings, "APP_MODE", "demo"), patch.object(settings, "INTERNAL_SHARED_SECRET", ""):
+            r_no_cfg = client.post("/internal/v2/steps", json=self._base_request())
+            self.assertEqual(r_no_cfg.status_code, 503)
+
+        with patch.object(settings, "APP_MODE", "demo"), patch.object(settings, "INTERNAL_SHARED_SECRET", "s3cr3t"):
+            r_missing = client.post("/internal/v2/steps", json=self._base_request())
+            self.assertEqual(r_missing.status_code, 403)
+            r_wrong = client.post("/internal/v2/steps", json=self._base_request(), headers={"X-Internal-Secret": "wrong"})
+            self.assertEqual(r_wrong.status_code, 403)
+            demo_health = client.get("/health").json()
+            self.assertEqual(demo_health["status"], "UP")
+            self.assertIn("appMode", demo_health)
+
+        with patch.object(settings, "APP_MODE", "prod"), \
+             patch.object(settings, "AUTH_MODE", "mtls"), \
+             patch.object(settings, "ALLOW_DEV_USER_HEADER", False), \
+             patch.object(settings, "ALLOW_LEGACY_WRITE_TOOLS", False), \
+             patch.object(settings, "ALLOW_CLIENT_LLM_OVERRIDE", False), \
+             patch.object(settings, "MTLS_PROXY_TOKEN", "proxy-token-xyz"), \
+             patch.object(settings, "MTLS_ALLOWED_CLIENT_SUBJECTS", "CN=java-platform-service"), \
+             patch.object(settings, "LLM_BASE_URL", "http://insecure.llm.local/v1"):
+            with self.assertRaises(RuntimeError):
+                validate_prod_runtime()
+            prod_health = client.get("/health").json()
+            self.assertEqual(prod_health, {"status": "UP"})
+
+    def test_openai_schema_self_repair_sums_measured_tokens(self):
+        req = StepRequest.model_validate(self._base_request())
+        planner = V2StepPlanner()
+        bad_first = json.dumps({"action": "NOTICE", "reason": "INVALID_REASON"})
+        good_second = json.dumps({"action": "NOTICE", "reason": "UNSUPPORTED"})
+        with patch.object(
+            planner,
+            "_call_openai",
+            side_effect=[(bad_first, 100), (good_second, 150)],
+        ) as mocked_call:
+            res = planner.decide_step(req)
+            self.assertEqual(mocked_call.call_count, 2)
+            self.assertEqual(res.decision.action, "NOTICE")
+            self.assertEqual(res.inputTokens, 250)
+            self.assertEqual(res.meter, "MEASURED")
 
 
 if __name__ == "__main__":
